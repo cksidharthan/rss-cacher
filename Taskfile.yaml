@@ -1,0 +1,55 @@
+version: '3'
+
+tasks:
+  run:
+    cmds:
+      - task: frontend:build
+      - go run main.go
+    desc: Build the frontend then run the application
+
+  build:
+    cmds:
+      - task: frontend:build
+      - go build -o bin/rss-cacher .
+    desc: Build the frontend then compile the Go binary (embeds frontend/dist)
+
+  test:
+    cmds:
+      - go test ./...
+    desc: Run the Go tests
+
+  vet:
+    cmds:
+      - go vet ./...
+    desc: Vet the Go code
+
+  frun:
+    dir: frontend
+    cmds:
+      - pnpm run dev
+    desc: Run the frontend against a separately running `task run` backend
+
+  frontend:build:
+    dir: frontend
+    cmds:
+      - pnpm install
+      - pnpm run build
+    desc: Build the Nuxt frontend into frontend/dist (embedded by frontend/embed.go)
+
+  deps:
+    cmds:
+      - go mod download
+      - go mod tidy
+      - go mod verify
+    desc: Download the Go dependencies of the project.
+
+  update-deps:
+    cmds:
+      - go get -u ./...
+    desc: Update the Go Dependencies of the project.
+
+  pr-check:
+    cmds:
+      - task: deps
+      - task: vet
+      - task: test
