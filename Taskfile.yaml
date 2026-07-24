@@ -15,13 +15,15 @@ tasks:
 
   test:
     cmds:
+      - task: frontend:build
       - go test ./...
-    desc: Run the Go tests
+    desc: Build the frontend then run the Go tests
 
   vet:
     cmds:
+      - task: frontend:build
       - go vet ./...
-    desc: Vet the Go code
+    desc: Build the frontend then vet the Go code
 
   frun:
     dir: frontend
@@ -31,6 +33,15 @@ tasks:
 
   frontend:build:
     dir: frontend
+    sources:
+      - app/**/*
+      - public/**/*
+      - package.json
+      - pnpm-lock.yaml
+      - nuxt.config.ts
+      - tsconfig.json
+    generates:
+      - dist/index.html
     cmds:
       - pnpm install
       - pnpm run build

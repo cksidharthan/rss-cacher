@@ -74,3 +74,18 @@ This builds the frontend (`frontend/dist`, embedded via `frontend/embed.go`)
 before starting the Go binary. For frontend-only iteration with hot reload,
 run `task run` in one terminal and `task frun` in another (proxies API calls
 to `localhost:8080`, see `frontend/nuxt.config.ts`).
+
+## Running with Docker
+
+```sh
+docker compose -f deploy/docker-compose.yaml up -d
+```
+
+Builds the image locally from `deploy/Dockerfile` by default (drop `build:`
+from the compose file, or run with `--no-build`, to just pull
+`ghcr.io/cksidharthan/rss-cacher:latest` instead - see
+`.github/workflows/docker.yaml` for how that image is published). Data
+(feeds, users, cached content) persists in the `rss-cacher-data` named
+volume across restarts and upgrades. Override any setting via a `.env` file
+next to the compose file (e.g. `HTTP_SERVER_PORT`, `LOG_LEVEL`, `OTEL_*`) -
+see the file for the full list of overridable variables.
