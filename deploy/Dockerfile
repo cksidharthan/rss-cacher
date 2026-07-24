@@ -24,10 +24,16 @@ RUN CGO_ENABLED=0 go build -o /out/rss-cacher .
 FROM alpine:3.20
 
 RUN adduser -D -u 10001 rss-cacher
-USER rss-cacher
 
 WORKDIR /app
 COPY --from=builder /out/rss-cacher ./rss-cacher
+
+# Create the data dir and hand it to the app user before switching to it and
+# declaring the volume - otherwise Docker initializes the mount point as
+# root:root and the non-root process can't create pb_data underneath it.
+RUN mkdir -p /app/data/pb_data && chown -R rss-cacher:rss-cacher /app
+
+USER rss-cacher
 
 ENV POCKETBASE_DATA_DIR=/app/data/pb_data
 VOLUME ["/app/data"]
