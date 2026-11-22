@@ -1,34 +1,55 @@
-// Package otel - has logic to configure otel for the application and also helper functions to integrate otel
 package otel
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
+	"github.com/cksidharthan/rss-cacher/pkg/buildinfo"
 	"github.com/cksidharthan/rss-cacher/pkg/config"
-	rsscacherLogger "github.com/cksidharthan/rss-cacher/pkg/logger"
+	appLogger "github.com/cksidharthan/rss-cacher/pkg/logger"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
-	"go.opentelemetry.io/otel/log/global"
 	"go.opentelemetry.io/otel/propagation"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
-	"go.uber.org/fx"
+	semconv "go.opentelemetry.io/otel/semconv/v1.28.0"
 )
 
-func New(lc fx.Lifecycle, logger *slog.Logger, cfg *config.Config) (*sdktrace.TracerProvider, error) {
+// export limits keep an unreachable collector from blocking flushes (and so
+// application shutdown) for the SDK default of up to a minute.
+const (
+	exportTimeout        = 3 * time.Second
+	retryInitialInterval = 500 * time.Millisecond
+	retryMaxInterval     = time.Second
+)
+
+type AppOTEL struct {
+	TraceProvider   *sdktrace.TracerProvider
+	MetricsProvider *metric.MeterProvider
+	LoggerProvider  *sdklog.LoggerProvider
+}
+
+func New(logger *slog.Logger, cfg *config.Config) (*AppOTEL, error) {
 	customResource, err := resource.New(
 		context.Background(),
 		resource.WithFromEnv(),
 		resource.WithTelemetrySDK(),
-		resource.WithProcess(),
+		// the process detectors without WithProcessOwner: it looks up the current user, which fails in the scratch
+		// image (no cgo, no $USER, no passwd file) and would keep the application from starting.
+		resource.WithProcessPID(),
+		resource.WithProcessExecutableName(),
+		resource.WithProcessExecutablePath(),
+		resource.WithProcessCommandArgs(),
+		resource.WithProcessRuntimeName(),
+		resource.WithProcessRuntimeVersion(),
+		resource.WithProcessRuntimeDescription(),
 		resource.WithOS(),
 		resource.WithContainer(),
 		resource.WithHost(),
@@ -41,7 +62,10 @@ func New(lc fx.Lifecycle, logger *slog.Logger, cfg *config.Config) (*sdktrace.Tr
 		resource.NewWithAttributes(
 			"",
 			semconv.ServiceNameKey.String(cfg.OTELServiceName),
-			attribute.String("deployment.environment", cfg.Environment),
+			semconv.ServiceVersionKey.String(buildinfo.Version),
+			attribute.String("deployment.environment.name", cfg.Environment),
+			attribute.String("environment", cfg.Environment),
+			attribute.String("vcs.revision", buildinfo.Revision()),
 		),
 		customResource,
 	)
@@ -59,6 +83,13 @@ func New(lc fx.Lifecycle, logger *slog.Logger, cfg *config.Config) (*sdktrace.Tr
 		traceExporter, err := otlptracegrpc.New(ctx,
 			otlptracegrpc.WithEndpoint(endpoint),
 			otlptracegrpc.WithInsecure(),
+			otlptracegrpc.WithTimeout(exportTimeout),
+			otlptracegrpc.WithRetry(otlptracegrpc.RetryConfig{
+				Enabled:         true,
+				InitialInterval: retryInitialInterval,
+				MaxInterval:     retryMaxInterval,
+				MaxElapsedTime:  exportTimeout,
+			}),
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create OTLP trace exporter: %w", err)
@@ -72,7 +103,7 @@ func New(lc fx.Lifecycle, logger *slog.Logger, cfg *config.Config) (*sdktrace.Tr
 	} else {
 		traceProvider = sdktrace.NewTracerProvider(
 			sdktrace.WithBatcher(&slogSpanExporter{
-				logger: logger.With(slog.String(rsscacherLogger.ModuleKey, "otel")),
+				logger: logger.With(slog.String(appLogger.ModuleKey, "otel")),
 			}),
 			sdktrace.WithResource(resource),
 			sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.AlwaysSample())),
@@ -86,12 +117,25 @@ func New(lc fx.Lifecycle, logger *slog.Logger, cfg *config.Config) (*sdktrace.Tr
 		metricExporter, err := otlpmetricgrpc.New(ctx,
 			otlpmetricgrpc.WithEndpoint(endpoint),
 			otlpmetricgrpc.WithInsecure(),
+			otlpmetricgrpc.WithTimeout(exportTimeout),
+			otlpmetricgrpc.WithRetry(otlpmetricgrpc.RetryConfig{
+				Enabled:         true,
+				InitialInterval: retryInitialInterval,
+				MaxInterval:     retryMaxInterval,
+				MaxElapsedTime:  exportTimeout,
+			}),
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create OTLP metric exporter: %w", err)
 		}
 
-		meterOpts = append(meterOpts, metric.WithReader(metric.NewPeriodicReader(metricExporter)))
+		meterOpts = append(meterOpts, metric.WithReader(
+			metric.NewPeriodicReader(
+				metricExporter,
+				// at what intervals metrics has to be pushed to the otel collector.
+				metric.WithInterval(time.Duration(cfg.MetricsUploadIntervalSecs)*time.Second),
+			),
+		))
 	}
 	meterProvider := metric.NewMeterProvider(meterOpts...)
 
@@ -102,6 +146,13 @@ func New(lc fx.Lifecycle, logger *slog.Logger, cfg *config.Config) (*sdktrace.Tr
 		logExporter, err := otlploggrpc.New(ctx,
 			otlploggrpc.WithEndpoint(endpoint),
 			otlploggrpc.WithInsecure(),
+			otlploggrpc.WithTimeout(exportTimeout),
+			otlploggrpc.WithRetry(otlploggrpc.RetryConfig{
+				Enabled:         true,
+				InitialInterval: retryInitialInterval,
+				MaxInterval:     retryMaxInterval,
+				MaxElapsedTime:  exportTimeout,
+			}),
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create OTLP log exporter: %w", err)
@@ -109,11 +160,11 @@ func New(lc fx.Lifecycle, logger *slog.Logger, cfg *config.Config) (*sdktrace.Tr
 
 		logOpts = append(logOpts, sdklog.WithProcessor(sdklog.NewBatchProcessor(logExporter)))
 	}
-	logProvider := sdklog.NewLoggerProvider(logOpts...)
+	loggerProvider := sdklog.NewLoggerProvider(logOpts...)
 
 	otel.SetTracerProvider(traceProvider)
 	otel.SetMeterProvider(meterProvider)
-	global.SetLoggerProvider(logProvider)
+	otel.SetLoggerProvider(loggerProvider)
 	otel.SetTextMapPropagator(
 		propagation.NewCompositeTextMapPropagator(
 			propagation.TraceContext{},
@@ -121,29 +172,17 @@ func New(lc fx.Lifecycle, logger *slog.Logger, cfg *config.Config) (*sdktrace.Tr
 		),
 	)
 
-	logger.Info("OpenTelemetry configured",
+	logger.Info("openTelemetry configured",
 		slog.String("service_name", cfg.OTELServiceName),
 		slog.Bool("otlp_export_enabled", cfg.OTELEnabled),
 		slog.String("otlp_endpoint", endpoint),
 	)
 
-	lc.Append(fx.Hook{
-		OnStop: func(ctx context.Context) error {
-			if err := traceProvider.Shutdown(ctx); err != nil {
-				return fmt.Errorf("failed to shutdown trace provider: %w", err)
-			}
-			if err := meterProvider.Shutdown(ctx); err != nil {
-				return fmt.Errorf("failed to shutdown meter provider: %w", err)
-			}
-			if err := logProvider.Shutdown(ctx); err != nil {
-				return fmt.Errorf("failed to shutdown log provider: %w", err)
-			}
-
-			return nil
-		},
-	})
-
-	return traceProvider, nil
+	return &AppOTEL{
+		TraceProvider:   traceProvider,
+		MetricsProvider: meterProvider,
+		LoggerProvider:  loggerProvider,
+	}, nil
 }
 
 type slogSpanExporter struct {

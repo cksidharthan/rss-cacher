@@ -1,0 +1,123 @@
+package pages
+
+import (
+	"github.com/cksidharthan/rss-cacher/pkg/ui/components"
+	"github.com/cksidharthan/rss-cacher/pkg/ui/layouts"
+)
+
+const sectionClass = "mb-6 rounded-2xl border border-slate-200 bg-surface p-5 shadow-xs"
+
+templ Settings(d SettingsData) {
+	@layouts.App("Settings") {
+		<h1 class={ components.TitleClass }>Settings</h1>
+		<p class={ components.SubtitleClass }>Only you, the admin, can see this page.</p>
+		<section class={ sectionClass }>
+			<h2 class="text-lg font-semibold tracking-tight">Accounts</h2>
+			<p class="mt-1 text-slate-500 sm:text-sm">
+				The first account is the admin. Other people can only make an account while registration is open.
+			</p>
+			<label class="mt-4 flex cursor-pointer items-start gap-3">
+				<input
+					type="checkbox"
+					checked?={ d.RegistrationOpen }
+					hx-post="/settings/registration"
+					hx-vals={ `js:{open: event.target.checked ? "1" : "0"}` }
+					hx-swap="none"
+					class="mt-1 size-5 rounded accent-brand sm:size-4"
+				/>
+				<span class="sm:text-sm">
+					<span class="font-medium text-slate-700">Allow new registrations</span>
+					<span class="block text-slate-500">Leave this off unless someone else needs an account. New accounts are not admins.</span>
+				</span>
+			</label>
+		</section>
+		@RedditSection(d.Reddit)
+		<section class={ sectionClass }>
+			<h2 class="text-lg font-semibold tracking-tight">Export</h2>
+			<p class="mt-1 text-slate-500 sm:text-sm">
+				Downloads a JSON file with every source, its category, target, paused state and token setting.
+				The file holds the secret tokens, so keep it like a password.
+			</p>
+			<form method="get" action="/settings/export" class="mt-4">
+				<label class="mb-4 flex cursor-pointer items-start gap-3">
+					<input type="checkbox" name="items" value="1" checked class="mt-1 size-5 rounded accent-brand sm:size-4"/>
+					<span class="sm:text-sm">
+						<span class="font-medium text-slate-700">Include the stored items</span>
+						<span class="block text-slate-500">Text, images, links and media. The file is much smaller without them, the items are fetched again.</span>
+					</span>
+				</label>
+				@components.Button(components.ButtonProps{Type: "submit"}) {
+					Download backup
+				}
+			</form>
+		</section>
+		<section class={ sectionClass }>
+			<h2 class="text-lg font-semibold tracking-tight">Import</h2>
+			<p class="mt-1 text-slate-500 sm:text-sm">
+				Restores a backup made here. New sources are added with the tokens of the file, so the addresses in your reader keep working.
+				A source that is followed already keeps its settings, only its missing items are added.
+			</p>
+			<form class="mt-4" hx-post="/settings/import" hx-encoding="multipart/form-data" hx-swap="none" hx-disabled-elt="find button[type=submit]">
+				<input type="file" name="file" accept="application/json,.json" required class={ components.InputClass() + " py-1.5 file:mr-3 file:rounded-md file:border-0 file:bg-slate-100 file:px-3 file:py-1 file:text-sm file:font-medium" }/>
+				<div class="mt-4">
+					@components.Button(components.ButtonProps{Type: "submit", Variant: components.ButtonSecondary}) {
+						Import backup
+					}
+				</div>
+			</form>
+		</section>
+	}
+}
+
+// RedditSection is the form of the reddit credentials. Saving swaps it, so it shows where the credentials come from.
+templ RedditSection(s settingsRedditStatus) {
+	<section id="reddit-section" class={ sectionClass }>
+		<div class="flex flex-wrap items-center justify-between gap-2">
+			<h2 class="text-lg font-semibold tracking-tight">Reddit</h2>
+			<span class={ redditChipClass(s) }>{ redditChipLabel(s) }</span>
+		</div>
+		<p class="mt-1 text-slate-500 sm:text-sm">
+			Create an app of type <strong>script</strong> at
+			<a href="https://www.reddit.com/prefs/apps" target="_blank" rel="noopener noreferrer" class="font-medium text-brand hover:underline">reddit.com/prefs/apps</a>
+			and enter its credentials. They are used instead of the <code>REDDIT_*</code> environment variables, and the secret is stored encrypted.
+		</p>
+		<form class="mt-4" hx-post="/settings/reddit" hx-target="#reddit-section" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
+			<div class="mb-4">
+				<label for="client_id" class="mb-1.5 block font-medium text-slate-700 sm:text-sm">Client id</label>
+				<input id="client_id" name="client_id" value={ s.ClientID } required autocomplete="off" class={ components.InputClass() }/>
+			</div>
+			<div class="mb-4">
+				<label for="client_secret" class="mb-1.5 block font-medium text-slate-700 sm:text-sm">Client secret</label>
+				<input
+					id="client_secret"
+					name="client_secret"
+					type="password"
+					autocomplete="new-password"
+					required?={ s.Source != "ui" }
+					placeholder={ secretPlaceholder(s) }
+					class={ components.InputClass() }
+				/>
+			</div>
+			<div class="mb-5">
+				<label for="user_agent" class="mb-1.5 block font-medium text-slate-700 sm:text-sm">User agent</label>
+				<input id="user_agent" name="user_agent" value={ s.UserAgent } autocomplete="off" class={ components.InputClass() }/>
+				<p class="mt-1 text-slate-500 sm:text-xs">Reddit throttles generic ones. Use something like <code>rss-cacher/1.0 (by /u/your-name)</code>.</p>
+			</div>
+			<div class="flex flex-wrap gap-3">
+				@components.Button(components.ButtonProps{Type: "submit"}) {
+					Save and test
+				}
+				if s.Source == "ui" {
+					@components.Button(components.ButtonProps{Variant: components.ButtonSecondary, Attrs: templ.Attributes{
+						"hx-post":    "/settings/reddit/clear",
+						"hx-target":  "#reddit-section",
+						"hx-swap":    "outerHTML",
+						"hx-confirm": "Remove the saved credentials?",
+					}}) {
+						Remove saved
+					}
+				}
+			</div>
+		</form>
+	</section>
+}

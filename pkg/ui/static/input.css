@@ -1,0 +1,112 @@
+@import "tailwindcss";
+@import "./themes.css";
+
+@source "../**/*.templ";
+
+@theme {
+  --color-brand: #3b37e8;
+  --color-brand-dark: #2d29c4;
+  --color-on-brand: #fff;
+  --color-surface: #fff;
+  --font-sans: Ubuntu, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  --animate-toast-progress: toast-progress linear forwards;
+
+  @keyframes toast-progress {
+    from {
+      transform: scaleX(1);
+    }
+    to {
+      transform: scaleX(0);
+    }
+  }
+}
+
+/* Everything is sized in rem, so scaling the root shrinks all components together. */
+@layer base {
+  @media (min-width: 40rem) {
+    html {
+      font-size: 100%;
+    }
+  }
+}
+
+/* Ubuntu is self hosted (Ubuntu Font Licence, see fonts/UFL.txt), latin subset only. */
+@font-face {
+  font-family: Ubuntu;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/ubuntu-400.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: Ubuntu;
+  font-weight: 500;
+  font-display: swap;
+  src: url("fonts/ubuntu-500.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: Ubuntu;
+  font-weight: 700;
+  font-display: swap;
+  src: url("fonts/ubuntu-700.woff2") format("woff2");
+}
+
+/* The html of an article, there is no typography plugin. It is sanitized before it gets here. */
+@layer components {
+  .article-body {
+    font-size: 1rem;
+    line-height: 1.7;
+    color: var(--color-slate-700);
+    overflow-wrap: anywhere;
+  }
+  /* blocks are spaced, also when they are in a wrapper div, as in the entries of reddit */
+  .article-body :where(p, ul, ol, blockquote, pre, figure, table, hr, .video, div:has(> p)) { margin-top: 1rem; }
+  .article-body :where(:first-child) { margin-top: 0; }
+  .article-body h1, .article-body h2, .article-body h3, .article-body h4 { margin-top: 1.5rem; font-weight: 600; line-height: 1.3; color: var(--color-slate-900); }
+  .article-body h1 { font-size: 1.5rem; }
+  .article-body h2 { font-size: 1.25rem; }
+  .article-body h3, .article-body h4 { font-size: 1.1rem; }
+  .article-body a { color: var(--color-brand); text-decoration: underline; text-underline-offset: 3px; }
+  .article-body a:hover { color: var(--color-brand-dark); }
+  .article-body img, .article-body video { max-width: 100%; height: auto; border-radius: 0.5rem; }
+  .article-body ul, .article-body ol { padding-left: 1.5rem; }
+  .article-body ul { list-style: disc; }
+  .article-body ol { list-style: decimal; }
+  .article-body li + li { margin-top: 0.25rem; }
+  .article-body blockquote { border-left: 3px solid var(--color-slate-200); padding-left: 1rem; color: var(--color-slate-600); }
+  .article-body pre { overflow-x: auto; border-radius: 0.5rem; background: var(--color-slate-100); padding: 0.75rem 1rem; font-size: 0.875rem; }
+  .article-body code { font-size: 0.9em; }
+  .article-body table { display: block; max-width: 100%; overflow-x: auto; font-size: 0.9rem; }
+  .article-body td, .article-body th { padding: 0.25rem 0.75rem 0.25rem 0; vertical-align: top; }
+  /* what follows a post, like the "submitted by" of reddit, is set apart from the text */
+  .article-body .post-footer { margin-top: 1.75rem; padding-top: 1rem; border-top: 1px solid var(--color-slate-100); font-size: 0.875rem; line-height: 1.8; color: var(--color-slate-500); }
+  .article-body .post-footer a { color: var(--color-slate-600); }
+  .article-body .post-footer a:hover { color: var(--color-brand); }
+  /* a player for a video, in the text or on top of the article */
+  .video { aspect-ratio: 16 / 9; width: 100%; overflow: hidden; border-radius: 0.75rem; background: var(--color-slate-900); }
+  .video iframe { width: 100%; height: 100%; border: 0; }
+  .article-body hr { border-color: var(--color-slate-200); }
+}
+
+/* In the home screen app on iOS, dvh stops short of the home indicator and leaves a strip at the bottom. vh covers the whole screen there. */
+@media (display-mode: standalone) {
+  .h-dvh {
+    height: 100vh;
+  }
+
+  @media (max-width: 47.999rem) {
+    #sidebar {
+      top: 0;
+      bottom: auto;
+      height: 100vh;
+    }
+  }
+
+  @media (max-width: 39.999rem) {
+    #article-panel {
+      height: calc(100vh - env(safe-area-inset-top) - 0.75rem);
+    }
+  }
+}

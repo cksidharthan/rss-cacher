@@ -1,0 +1,59 @@
+package pages
+
+import (
+	"github.com/cksidharthan/rss-cacher/pkg/ui/components"
+	"github.com/cksidharthan/rss-cacher/pkg/ui/layouts"
+)
+
+templ Login(canRegister bool) {
+	@layouts.Auth("Login") {
+		<h1 class={ components.TitleClass }>Login</h1>
+		<p class={ components.SubtitleClass }>Welcome back 👋</p>
+		<form hx-disabled-elt="find button[type=submit]" hx-post="/login" hx-swap="none">
+			@components.TextField(components.FieldProps{ID: "email", Name: "email", Label: "Email", Type: "email", Placeholder: "you@example.com", Autocomplete: "email", Required: true})
+			@components.PasswordField(components.FieldProps{ID: "password", Name: "password", Label: "Password", Placeholder: "Enter your password", Autocomplete: "current-password", Required: true})
+			<div class="mt-1 mb-5">
+				<label class="inline-flex cursor-pointer items-center gap-2 py-1 sm:text-sm"><input type="checkbox" name="remember" class="size-5 rounded accent-brand sm:size-4"/> Remember Me</label>
+			</div>
+			@components.Button(components.ButtonProps{Type: "submit", FullWidth: true}) {
+				Login
+			}
+		</form>
+		if canRegister {
+			<p class="mt-5 text-center text-slate-700 sm:text-sm">
+				<span class="pr-2">Not registered yet?</span>
+				@components.Link(components.LinkProps{Href: "/register"}) {
+					Create an account ↗
+				}
+			</p>
+		}
+	}
+}
+
+templ Register(first bool) {
+	@layouts.Auth("Register") {
+		<h1 class={ components.TitleClass }>Create your account</h1>
+		<p class={ components.SubtitleClass }>
+			if first {
+				This is the first account, it will own all the sources.
+			} else {
+				Choose a name, an email and a password.
+			}
+		</p>
+		<form hx-disabled-elt="find button[type=submit]" hx-post="/register" hx-swap="none">
+			@components.TextField(components.FieldProps{ID: "name", Name: "name", Label: "Name", Type: "text", Placeholder: "Your name", Autocomplete: "name"})
+			@components.TextField(components.FieldProps{ID: "email", Name: "email", Label: "Email", Type: "email", Placeholder: "you@example.com", Autocomplete: "email", Required: true})
+			@components.PasswordField(components.FieldProps{ID: "password", Name: "password", Label: "Password", Placeholder: "At least 8 characters", Autocomplete: "new-password", Required: true})
+			<div class="mt-2"></div>
+			@components.Button(components.ButtonProps{Type: "submit", FullWidth: true}) {
+				Create account
+			}
+		</form>
+		<p class="mt-5 text-center text-slate-700 sm:text-sm">
+			<span class="pr-2">Have an account?</span>
+			@components.Link(components.LinkProps{Href: "/login"}) {
+				Login ↗
+			}
+		</p>
+	}
+}

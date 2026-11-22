@@ -1,0 +1,47 @@
+package pages
+
+import (
+	"github.com/cksidharthan/rss-cacher/pkg/ui/components"
+	"github.com/cksidharthan/rss-cacher/pkg/ui/layouts"
+	"strconv"
+)
+
+templ SourcePage(d ItemsData) {
+	@layouts.App(d.Source.Name) {
+		<p class="mb-3"><a href="/" class="font-medium text-brand hover:underline sm:text-sm">← All sources</a></p>
+		<h1 class={ components.TitleClass }>{ d.Source.Name }</h1>
+		<p class="mt-1 mb-6 text-slate-500 sm:text-sm">
+			{ CategoryLabel(d.Source.Category) } · { strconv.FormatInt(d.Source.ItemCount, 10) } items stored · fetched { ago(d.Source.LastFetchedAt) }
+		</p>
+		if len(d.Items) == 0 {
+			<div class="rounded-2xl border border-dashed border-slate-300 bg-surface p-10 text-center text-slate-500">Nothing fetched yet.</div>
+		}
+		<div class="grid gap-3">
+			for _, it := range d.Items {
+				<article class="flex gap-4 rounded-2xl border border-slate-200 bg-surface p-4 shadow-xs">
+					if len(it.Images) > 0 {
+						<img src={ it.Images[0].URL } alt="" loading="lazy" class="hidden size-24 shrink-0 rounded-lg object-cover sm:block"/>
+					}
+					<div class="min-w-0">
+						<a href={ templ.SafeURL(it.URL) } target="_blank" rel="noopener noreferrer" class="font-semibold tracking-tight hover:text-brand">{ it.Title }</a>
+						<p class="mt-0.5 text-slate-500 sm:text-sm">
+							if it.Author != "" {
+								{ it.Author } ·
+							}
+							{ ago(it.PublishedAt) }
+							if len(it.Images) > 1 {
+								· { strconv.Itoa(len(it.Images)) } images
+							}
+							if len(it.Links) > 1 {
+								· { strconv.Itoa(len(it.Links)) } links
+							}
+						</p>
+						if it.Summary != "" {
+							<p class="mt-1 line-clamp-2 text-slate-600 sm:text-sm">{ it.Summary }</p>
+						}
+					</div>
+				</article>
+			}
+		</div>
+	}
+}

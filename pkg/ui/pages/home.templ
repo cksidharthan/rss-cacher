@@ -1,0 +1,185 @@
+package pages
+
+import (
+	"github.com/cksidharthan/rss-cacher/pkg/pocketbase/db"
+	"github.com/cksidharthan/rss-cacher/pkg/ui/components"
+	"github.com/cksidharthan/rss-cacher/pkg/ui/layouts"
+	"strconv"
+)
+
+templ Home(d HomeData) {
+	@layouts.App("Sources") {
+		<div class="mb-6 flex items-center justify-between gap-3">
+			<div>
+				<h1 class={ components.TitleClass }>Sources</h1>
+				<p class="mt-1 text-slate-500 sm:text-sm">Everything below is polled and served back as an RSS feed for your reader.</p>
+			</div>
+			@components.Button(components.ButtonProps{Attrs: components.OpenModal("add-source")}) {
+				Add source
+			}
+		</div>
+		if !d.RedditAvailable {
+			<div class="mb-6 rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-800 sm:text-sm">
+				if layouts.IsAdmin(ctx) {
+					Reddit is not set up. Add the credentials in <a href="/settings" class="font-medium underline">Settings</a> to follow subreddits.
+				} else {
+					Reddit is not set up. Ask the admin to add the credentials to follow subreddits.
+				}
+			</div>
+		}
+		if len(d.Groups) == 0 {
+			<div class="rounded-2xl border border-dashed border-slate-300 bg-surface p-10 text-center text-slate-500">
+				<p class="font-medium text-slate-700">No sources yet</p>
+				<p class="mt-1 sm:text-sm">Add a YouTube channel, an RSS feed or a subreddit to get started.</p>
+			</div>
+		}
+		for _, g := range d.Groups {
+			<section class="mb-8">
+				<h2 class="mb-3 text-sm font-semibold tracking-wide text-slate-500 uppercase">{ CategoryLabel(g.Category) } <span class="font-normal">({ strconv.Itoa(len(g.Sources)) })</span></h2>
+				<div class="grid gap-4">
+					for _, s := range g.Sources {
+						@SourceCard(s)
+					}
+				</div>
+			</section>
+		}
+		@addSourceDialog(d)
+	}
+}
+
+templ addSourceDialog(d HomeData) {
+	<dialog
+		id="add-source"
+		onclick="if (event.target === this) this.close()"
+		class="m-auto w-[calc(100%-2rem)] max-w-md scale-95 rounded-2xl border border-slate-200 bg-surface p-6 text-slate-950 opacity-0 shadow-2xl transition-[opacity,scale,display,overlay] duration-200 transition-discrete backdrop:bg-slate-950/40 backdrop:backdrop-blur-sm open:scale-100 open:opacity-100 starting:open:scale-95 starting:open:opacity-0"
+	>
+		<h2 class="text-lg font-semibold tracking-tight">Add a source</h2>
+		<form class="mt-4" hx-post="/sources" hx-swap="none" hx-disabled-elt="find button[type=submit]">
+			<div class="mb-4">
+				<label for="category" class="mb-1.5 block font-medium text-slate-700 sm:text-sm">Category</label>
+				<select id="category" name="category" onchange="categoryChanged(this)" class={ components.InputClass() }>
+					for _, c := range categories() {
+						<option value={ c }>{ CategoryLabel(c) }</option>
+					}
+				</select>
+			</div>
+			<div class="mb-4">
+				<label for="target" class="mb-1.5 block font-medium text-slate-700 sm:text-sm">What to follow</label>
+				<input id="target" name="target" required placeholder="Channel URL, @handle, channel id or playlist URL" autocomplete="off" class={ components.InputClass() }/>
+			</div>
+			<div class="mb-4">
+				<label for="name" class="mb-1.5 block font-medium text-slate-700 sm:text-sm">Name <span class="font-normal text-slate-400">(optional)</span></label>
+				<input id="name" name="name" placeholder="Taken from the source when empty" autocomplete="off" class={ components.InputClass() }/>
+			</div>
+			<label class="mb-6 flex cursor-pointer items-start gap-3">
+				<input type="checkbox" name="auth_required" value="1" checked?={ d.AuthDefault } class="mt-1 size-5 rounded accent-brand sm:size-4"/>
+				<span class="sm:text-sm">
+					<span class="font-medium text-slate-700">Require the secret token</span>
+					<span class="block text-slate-500">When off, anyone with the feed address can read it. You can change this later.</span>
+				</span>
+			</label>
+			<div class="flex justify-end gap-3">
+				@components.Button(components.ButtonProps{Variant: components.ButtonSecondary, Attrs: templ.Attributes{"onclick": "this.closest('dialog').close()"}}) {
+					Cancel
+				}
+				@components.Button(components.ButtonProps{Type: "submit"}) {
+					Add source
+				}
+			</div>
+		</form>
+	</dialog>
+}
+
+func categories() []string { return db.Categories }
+
+// SourceCard is a source with its feed address and its actions. The actions swap the card, so it is a component of
+// its own that the handlers render alone.
+templ SourceCard(s SourceView) {
+	<article id={ cardID(s.ID) } class="rounded-2xl border border-slate-200 bg-surface p-5 shadow-xs">
+		<div class="flex items-start justify-between gap-3">
+			<div class="min-w-0">
+				<div class="flex flex-wrap items-center gap-2">
+					<a href={ templ.SafeURL("/sources/" + s.ID) } class="truncate text-lg font-semibold tracking-tight hover:text-brand">{ s.Name }</a>
+					<span class={ statusClass(s.Source) }>{ statusLabel(s.Source) }</span>
+				</div>
+				<p class="mt-0.5 truncate text-slate-500 sm:text-sm">
+					{ s.Target } · every { s.Interval } · { strconv.FormatInt(s.ItemCount, 10) } items · fetched { ago(s.LastFetchedAt) }
+				</p>
+				if s.LastError != "" {
+					<p class="mt-2 rounded-lg bg-red-50 px-3 py-2 text-red-700 sm:text-sm">{ s.LastError }</p>
+				}
+			</div>
+		</div>
+		<div class="mt-4 flex gap-2">
+			<input
+				id={ feedInputID(s.ID) }
+				readonly
+				value={ s.FeedURL }
+				onfocus="this.select()"
+				class={ components.InputClass() + " font-mono !text-xs" }
+				aria-label="Feed address"
+			/>
+			<button type="button" data-target={ feedInputID(s.ID) } onclick="copyFeed(this)" class="h-11 shrink-0 cursor-pointer rounded-lg border border-slate-200 bg-surface px-4 font-medium text-slate-700 transition hover:bg-slate-50 sm:h-10 sm:text-sm">Copy</button>
+		</div>
+		<div class="mt-4 flex flex-wrap items-center justify-between gap-3">
+			<label class="flex cursor-pointer items-center gap-2 sm:text-sm">
+				<input
+					type="checkbox"
+					checked?={ s.AuthRequired }
+					hx-post={ "/sources/" + s.ID + "/auth" }
+					hx-vals={ authVals(!s.AuthRequired) }
+					hx-target={ "#" + cardID(s.ID) }
+					hx-swap="outerHTML"
+					class="size-5 rounded accent-brand sm:size-4"
+				/>
+				Require token
+			</label>
+			<div class="flex flex-wrap gap-2">
+				@cardAction("Refresh", "/sources/"+s.ID+"/refresh", "post", "", false)
+				if s.AuthRequired {
+					@cardAction("New token", "/sources/"+s.ID+"/token", "post", "The current feed address will stop working. Continue?", false)
+				}
+				if s.Active {
+					@cardAction("Pause", "/sources/"+s.ID+"/active?active=false", "post", "", false)
+				} else {
+					@cardAction("Resume", "/sources/"+s.ID+"/active?active=true", "post", "", false)
+				}
+				@cardAction("Delete", "/sources/"+s.ID, "delete", "Delete this source and every item stored for it?", true)
+			</div>
+		</div>
+	</article>
+}
+
+func authVals(required bool) string {
+	if required {
+		return `{"required":"1"}`
+	}
+
+	return `{"required":"0"}`
+}
+
+templ cardAction(label, path, method, confirm string, danger bool) {
+	<button
+		type="button"
+		if method == "delete" {
+			hx-delete={ path }
+		} else {
+			hx-post={ path }
+		}
+		if confirm != "" {
+			hx-confirm={ confirm }
+		}
+		hx-target={ "closest article" }
+		hx-swap="outerHTML"
+		class={ actionClass(danger) }
+	>{ label }</button>
+}
+
+func actionClass(danger bool) string {
+	class := "cursor-pointer rounded-lg px-3 py-1.5 font-medium transition sm:text-sm "
+	if danger {
+		return class + "text-red-600 hover:bg-red-50"
+	}
+
+	return class + "text-slate-600 hover:bg-slate-100"
+}

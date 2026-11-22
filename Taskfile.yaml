@@ -1,66 +1,74 @@
 version: '3'
 
+vars:
+  IMAGE: cksidharthan/rss-cacher
+  VERSION:
+    sh: tr -d '[:space:]' < .version
+
 tasks:
-  run:
+  default:
+    desc: list all the available commands
     cmds:
-      - task: frontend:build
-      - go run main.go
-    desc: Build the frontend then run the application
+      - task --list-all
 
-  build:
+  fmt:
+    desc: format the project files
     cmds:
-      - task: frontend:build
-      - go build -o bin/rss-cacher .
-    desc: Build the frontend then compile the Go binary (embeds frontend/dist)
+      - go fmt ./...
+      - go tool goimports -w .
 
-  test:
+  dev-setup:
+    desc: installs all developer clis required to work with the project
     cmds:
-      - task: frontend:build
-      - go test ./...
-    desc: Build the frontend then run the Go tests
+      - brew install golang
+      - brew install golangci-lint
+      - brew install tailwindcss
 
-  vet:
+  lint:
+    desc: run linters on the project
     cmds:
-      - task: frontend:build
-      - go vet ./...
-    desc: Build the frontend then vet the Go code
-
-  frun:
-    dir: frontend
-    cmds:
-      - pnpm run dev
-    desc: Run the frontend against a separately running `task run` backend
-
-  frontend:build:
-    dir: frontend
-    sources:
-      - app/**/*
-      - public/**/*
-      - package.json
-      - pnpm-lock.yaml
-      - nuxt.config.ts
-      - tsconfig.json
-    generates:
-      - dist/index.html
-    cmds:
-      - pnpm install
-      - pnpm run build
-    desc: Build the Nuxt frontend into frontend/dist (embedded by frontend/embed.go)
+      - golangci-lint run
+      - templ fmt .
 
   deps:
+    desc: pull all go dependencies
     cmds:
       - go mod download
       - go mod tidy
       - go mod verify
-    desc: Download the Go dependencies of the project.
 
-  update-deps:
+  css:
+    desc: build the tailwind stylesheet (committed, as it is embedded into the binary)
     cmds:
-      - go get -u ./...
-    desc: Update the Go Dependencies of the project.
+      - tailwindcss -i pkg/ui/static/input.css -o pkg/ui/static/app.css --minify
 
-  pr-check:
+  generate:
+    desc: generate go code from the templ files and build the tailwind stylesheet
     cmds:
-      - task: deps
-      - task: vet
-      - task: test
+      - go tool templ generate
+      - task: css
+
+  run:
+    desc: run the application
+    cmds:
+      - task: generate
+      - go run main.go
+
+  test:
+    desc: run the unit and integration tests
+    cmds:
+      - go test ./...
+
+  docker-push:
+    desc: build the image tagged with the version in .version and push it to dockerhub
+    cmds:
+      - docker buildx inspect rss-cacher-builder >/dev/null 2>&1 || docker buildx create --name rss-cacher-builder --driver docker-container
+      - >-
+        docker buildx build
+        --builder rss-cacher-builder
+        --platform linux/amd64,linux/arm64
+        --file deploy/Dockerfile
+        --build-arg VERSION={{.VERSION}}
+        --tag {{.IMAGE}}:{{.VERSION}}
+        --push
+        .

@@ -1,0 +1,66 @@
+name: rss-cacher
+
+services:
+  rss-cacher:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        VERSION: ${VERSION:-dev}
+    image: rss-cacher:local
+    container_name: rss-cacher
+    restart: unless-stopped
+    environment:
+      HTTP_SERVER_PORT: "8080"
+      ENVIRONMENT: "${ENVIRONMENT:-local}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+      PUBLIC_URL: "${PUBLIC_URL:-}"
+      OTEL_ENABLED: "true"
+      OTEL_SERVICE_NAME: rss-cacher
+      OTEL_HOST: otel-lgtm
+      OTEL_PORT: "4317"
+      METRICS_UPLOAD_INTERVAL_SECS: "10"
+      POCKETBASE_DATA_DIR: /data/pb_data
+      POLL_INTERVAL_FEEDS: "${POLL_INTERVAL_FEEDS:-30m}"
+      POLL_INTERVAL_REDDIT: "${POLL_INTERVAL_REDDIT:-30s}"
+      FEED_AUTH_DEFAULT: "${FEED_AUTH_DEFAULT:-true}"
+      REGISTRATION_OPEN: "${REGISTRATION_OPEN:-false}"
+      SECRET_KEY: "${SECRET_KEY:-}"
+      REDDIT_CLIENT_ID: "${REDDIT_CLIENT_ID:-}"
+      REDDIT_CLIENT_SECRET: "${REDDIT_CLIENT_SECRET:-}"
+      REDDIT_USER_AGENT: "${REDDIT_USER_AGENT:-rss-cacher/1.0 (by /u/rss-cacher)}"
+    ports:
+      - "8080:8080"
+    volumes:
+      - rss-cacher-data:/data
+    depends_on:
+      otel-lgtm:
+        condition: service_healthy
+    healthcheck:
+      # the image is built from scratch, it ships a small health check binary
+      test: ["CMD", "/healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  otel-lgtm:
+    image: grafana/otel-lgtm:latest
+    container_name: otel-lgtm
+    restart: unless-stopped
+    ports:
+      - "3000:3000" # grafana ui
+      - "4317:4317" # otlp grpc
+      - "4318:4318" # otlp http
+    volumes:
+      - lgtm-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  rss-cacher-data:
+  lgtm-data:

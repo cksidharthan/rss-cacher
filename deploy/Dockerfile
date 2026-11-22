@@ -1,43 +1,45 @@
-FROM node:22-alpine AS frontend-builder
+# syntax=docker/dockerfile:1
 
-WORKDIR /src/frontend
-
-RUN corepack enable
-
-COPY frontend/package.json frontend/pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile
-
-COPY frontend/ ./
-RUN pnpm run build
-
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27 AS builder
 
 WORKDIR /src
 
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
 COPY . .
-COPY --from=frontend-builder /src/frontend/dist ./frontend/dist
-RUN CGO_ENABLED=0 go build -o /out/rss-cacher .
 
-FROM alpine:3.20
+# the version that is reported in the logs and the metrics, set with --build-arg VERSION=1.2.3
+ARG VERSION=dev
 
-RUN adduser -D -u 10001 rss-cacher
+# pocketbase uses the pure-go modernc sqlite driver, so CGO can stay disabled
+# and the binary is fully static.
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/cksidharthan/rss-cacher/pkg/buildinfo.Version=${VERSION}" -o /out/rss-cacher . \
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/healthcheck ./cmd/healthcheck \
+    && mkdir -p /out/data/pb_data /out/tmp
 
-WORKDIR /app
-COPY --from=builder /out/rss-cacher ./rss-cacher
+FROM alpine:3.22 AS certs
+RUN apk add --no-cache ca-certificates
 
-# Create the data dir and hand it to the app user before switching to it and
-# declaring the volume - otherwise Docker initializes the mount point as
-# root:root and the non-root process can't create pb_data underneath it.
-RUN mkdir -p /app/data/pb_data && chown -R rss-cacher:rss-cacher /app
+FROM scratch
 
-USER rss-cacher
+# CA certificates for outbound TLS (e.g. the OTEL collector)
+COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=builder /out/rss-cacher /rss-cacher
+# the container health check, scratch has no curl
+COPY --from=builder /out/healthcheck /healthcheck
+# writable dirs for the pocketbase data and temp files, owned by nobody
+COPY --from=builder --chown=65534:65534 /out/data /data
+COPY --from=builder --chown=65534:65534 /out/tmp /tmp
 
-ENV POCKETBASE_DATA_DIR=/app/data/pb_data
-VOLUME ["/app/data"]
+ENV POCKETBASE_DATA_DIR=/data/pb_data
+
+USER 65534:65534
 
 EXPOSE 8080
 
-ENTRYPOINT ["./rss-cacher"]
+VOLUME ["/data"]
+
+ENTRYPOINT ["/rss-cacher"]

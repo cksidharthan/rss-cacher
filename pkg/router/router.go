@@ -1,97 +1,120 @@
-// Package router has the necessary logic on the http router and other stuff that come under it.
 package router
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http"
+	"os/signal"
+	"sync/atomic"
+	"syscall"
 
-	"github.com/cksidharthan/rss-cacher/frontend"
-	"github.com/cksidharthan/rss-cacher/pkg/api/auth"
-	"github.com/cksidharthan/rss-cacher/pkg/api/healthz"
-	"github.com/cksidharthan/rss-cacher/pkg/api/rss"
-	"github.com/cksidharthan/rss-cacher/pkg/api/v1/feeds"
-	"github.com/cksidharthan/rss-cacher/pkg/authctx"
+	feedController "github.com/cksidharthan/rss-cacher/pkg/api/feed"
+	healthzController "github.com/cksidharthan/rss-cacher/pkg/api/v1/health/controller"
 	"github.com/cksidharthan/rss-cacher/pkg/config"
+	"github.com/cksidharthan/rss-cacher/pkg/fetcher"
+	"github.com/cksidharthan/rss-cacher/pkg/middlewares"
+	"github.com/cksidharthan/rss-cacher/pkg/otel"
+	rssPocketbase "github.com/cksidharthan/rss-cacher/pkg/pocketbase"
 	"github.com/cksidharthan/rss-cacher/pkg/scheduler"
-	"github.com/cksidharthan/rss-cacher/pkg/ui"
-	"github.com/danielgtaylor/huma/v2"
-	"github.com/danielgtaylor/huma/v2/adapters/humachi"
+	"github.com/cksidharthan/rss-cacher/pkg/secrets"
+	"github.com/cksidharthan/rss-cacher/pkg/settings"
+	"github.com/cksidharthan/rss-cacher/pkg/store"
+	uiHandlers "github.com/cksidharthan/rss-cacher/pkg/ui/handlers"
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/cors"
 	pb "github.com/pocketbase/pocketbase"
-	"github.com/riandyrn/otelchi"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.uber.org/fx"
 )
 
-// RunHTTPServer wires up and starts the HTTP server. The scheduler parameter
-// is otherwise unused here, but pulling it into the dependency graph is what
-// makes fx construct it (and therefore register its background-fetch
-// lifecycle hooks) - fx only builds providers that something resolves.
-func RunHTTPServer(lc fx.Lifecycle, envCfg *config.Config, logger *slog.Logger, healthzHandler *healthz.Controller, authHandler *auth.Controller, feedsHandler *feeds.Controller, rssHandler *rss.Controller, _ *scheduler.Scheduler, app *pb.PocketBase, traceProvider *sdktrace.TracerProvider) {
-	humaConfig := huma.DefaultConfig("RSS Cacher API", "v0.0.1")
-	humaConfig.DocsRenderer = huma.DocsRendererScalar
+func RunHTTPServer(logger *slog.Logger, appConfig *config.Config, appOTEL *otel.AppOTEL, pbApp *pb.PocketBase) error {
+	var isShuttingDown atomic.Bool
 
-	// Advertise the bearer security scheme so protected operations render an
-	// "Authorize" affordance in the docs and a 401 when the token is missing.
-	humaConfig.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
-		authctx.BearerAuthScheme: {
-			Type:         "http",
-			Scheme:       "bearer",
-			BearerFormat: "JWT",
-		},
-	}
+	mainAppServerContext, mainAppServerStop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer mainAppServerStop()
 
-	chiRouter := chi.NewRouter()
-	chiRouter.Use(otelchi.Middleware(
-		"rss-cacher-api",
-		otelchi.WithTracerProvider(traceProvider),
-		otelchi.WithChiRoutes(chiRouter), // Capture route patterns in span names
-		otelchi.WithFilter(func(r *http.Request) bool {
-			// Skip health check endpoints from tracing
-			return r.URL.Path != "/healthz" && r.URL.Path != "/metrics"
-		}),
-	))
+	mainChiRouter := chi.NewRouter()
+	// tracing goes first, so the request logs sent through the otel log handler are correlated to the trace. The health checks are not traced.
+	mainChiRouter.Use(middlewares.Tracing(appOTEL.TraceProvider, "/api/v1/healthz"))
+	// the metrics of the requests, the health checks are not recorded as they would drown the real requests.
+	mainChiRouter.Use(middlewares.Metrics("/api/v1/healthz"))
+	// the request logger is outermost after that, so it also logs the 500s written by the recoverer.
+	mainChiRouter.Use(middlewares.RequestLogger(logger))
+	mainChiRouter.Use(middlewares.Recoverer(logger))
+	mainChiRouter.Use(cors.Handler(cors.Options{
+		AllowedOrigins: []string{"*"},
+		AllowedMethods: []string{"GET", "HEAD"},
+		AllowedHeaders: []string{"Accept", "Authorization", "If-None-Match"},
+		MaxAge:         300, // Maximum value not ignored by any of major browsers
+	}))
 
-	api := humachi.New(chiRouter, humaConfig)
-	api.UseMiddleware(newAuthMiddleware(api, app, logger))
+	apiRouterGroup := chi.NewRouter()
+	v1RouterGroup := chi.NewRouter()
 
-	healthzHandler.Register(api)
-	authHandler.Register(api)
-	feedsHandler.Register(api)
-	rssHandler.Register(api)
-
-	uiHandler, err := ui.NewHandler(frontend.FS)
+	// the pocketbase OnServe hook always has to run, as it starts the pocketbase cron jobs
+	// (log cleanup, auto backups), even when the admin ui is disabled.
+	pbHandler, err := rssPocketbase.NewHandler(pbApp)
 	if err != nil {
-		logger.Error("failed to create ui handler", "error", err)
-	} else {
-		chiRouter.NotFound(uiHandler.ServeHTTP)
+		return fmt.Errorf("error initializing pocketbase handler: %w", err)
 	}
 
-	httpServer := &http.Server{
-		Addr:    fmt.Sprintf(":%d", envCfg.HTTPServerPort),
-		Handler: chiRouter,
+	// pocketbase (REST API, realtime, admin dashboard) is only exposed when the admin ui is enabled,
+	// as the fallback for every path the application routes do not handle. This has to be set before
+	// any Mount call so that the sub routers inherit it.
+	if !appConfig.PocketBaseAdminDisabled {
+		mainChiRouter.NotFound(pbHandler.ServeHTTP)
 	}
 
-	lc.Append(fx.Hook{
-		OnStart: func(ctx context.Context) error {
-			go func() {
-				logger.Info("Starting HTTP server", "port", envCfg.HTTPServerPort)
-				if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-					logger.Error("HTTP server error", "error", err)
-				}
-			}()
+	appStore := store.New(pbApp)
 
-			return nil
-		},
-		OnStop: func(ctx context.Context) error {
-			logger.Info("Shutting down HTTP server")
-			if err := httpServer.Shutdown(ctx); err != nil {
-				logger.Error("HTTP server shutdown error", "error", err)
-			}
+	secretKey, err := secrets.LoadKey(appConfig.SecretKey, appConfig.PocketBaseDataDir)
+	if err != nil {
+		return fmt.Errorf("error loading the secret key: %w", err)
+	}
 
-			return nil
-		},
-	})
+	appSettings := settings.New(appStore, secretKey, appConfig)
+	fetchers := fetcher.NewSet(appConfig, appSettings.Creds)
+
+	// the scheduler polls the sources, it stops with the server.
+	pollScheduler := scheduler.New(appStore, fetchers, appConfig, logger)
+	workersContext, stopWorkers := context.WithCancel(mainAppServerContext)
+	pollScheduler.Start(workersContext)
+
+	defer func() {
+		stopWorkers()
+		pollScheduler.Wait()
+	}()
+
+	otel.InitCounters(mainAppServerContext)
+	registerGauges(logger, appStore)
+
+	// healthz Controller
+	healthzCtrl, err := healthzController.New(v1RouterGroup, logger, &isShuttingDown, appOTEL.MetricsProvider.Meter("rsscacher_healthz_metrics"))
+	if err != nil {
+		return fmt.Errorf("error initializing healthz controller: %w", err)
+	}
+	healthzCtrl.RegisterRoutes()
+
+	// the feeds that are read by the rss readers
+	feedController.New(mainChiRouter, logger, appStore, appConfig, pollScheduler.Interval).RegisterRoutes()
+
+	// ui (templ + htmx) pages
+	uiHandlers.New(mainChiRouter, logger, pbApp, appConfig, fetchers, pollScheduler, appSettings).RegisterRoutes()
+
+	// mounts all v1 router groups onto /api routergroup
+	apiRouterGroup.Mount("/v1", v1RouterGroup)
+	// mount all the subRoutes to the main chi router.
+	mainChiRouter.Mount("/api", apiRouterGroup)
+
+	appServer := NewServer(appConfig, mainChiRouter, logger, &isShuttingDown, appOTEL, pbApp)
+
+	err = appServer.Run(mainAppServerContext)
+	if err != nil {
+		return fmt.Errorf("error running server :%v", err)
+	}
+
+	err = appServer.shutdown()
+	if err != nil {
+		return fmt.Errorf("error shutting down http server :%v", err)
+	}
+
+	return nil
 }

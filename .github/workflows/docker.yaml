@@ -16,31 +16,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10.32.1
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
-
-      # go:embed requires frontend/dist to exist (it's gitignored - only
-      # `pnpm build` produces it) before any Go package that imports the
-      # frontend package (main, cmd, pkg/router, ...) can even compile.
-      - name: Build frontend
-        working-directory: frontend
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm run build
-
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+
+      # the templ output and the stylesheet are committed, so a stale one fails the build here
+      - name: Check generated code
+        run: |
+          go tool templ generate
+          git diff --exit-code -- '*_templ.go'
+
+      - name: Vet
+        run: go vet ./...
 
       - name: Test
         run: go test ./...
@@ -58,7 +46,7 @@ jobs:
 
       - name: Read version
         id: version
-        run: echo "value=$(cat .version)" >> "$GITHUB_OUTPUT"
+        run: echo "value=$(tr -d '[:space:]' < .version)" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -89,6 +77,8 @@ jobs:
           file: ./deploy/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
+          build-args: |
+            VERSION=${{ steps.version.outputs.value }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
